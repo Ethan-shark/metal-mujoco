@@ -1,0 +1,43 @@
+metal-mujoco
+Copyright 2026 The metal-mujoco Authors
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+-------------------------------------------------------------------------------
+Third-party work this project is derived from
+-------------------------------------------------------------------------------
+
+MuJoCo Warp (https://github.com/google-deepmind/mujoco_warp), version 3.8.1
+  Copyright 2025 The Newton Developers
+  Licensed under the Apache License, Version 2.0.
+  The constraint construction, Newton solver and linesearch, collision
+  functions, contact parameter mixing and integrator semantics in
+  src/metal_mujoco/mjm_*.py and the Metal kernels in
+  src/metal_mujoco/mjb_kernels.py are ports of the corresponding mujoco_warp
+  source (constraint.py, solver.py, collision_primitive*.py, collision_core.py,
+  smooth.py, forward.py, sensor.py). The code was rewritten in NumPy and
+  Metal; algorithms, iteration order and numerical conventions follow the
+  original.
+
+MuJoCo (https://github.com/google-deepmind/mujoco), version 3.10.0
+  Copyright 2021 DeepMind Technologies Limited
+  Licensed under the Apache License, Version 2.0.
+  Smooth dynamics (kinematics, composite rigid body, RNE, implicitfast
+  derivatives) follow the MuJoCo C engine and are checked against it.
+
+mjlab (https://github.com/mujocolab/mjlab), version 1.3.0
+  Licensed under the Apache License, Version 2.0.
+  src/metal_mujoco/mjb_task.py, mjb_task_sensors.py and mjb_env.py
+  reimplement the reward, termination, observation, command, event and
+  sensor semantics of the Mjlab-Velocity-Flat-Unitree-G1 task. Default
+  reward weights and ranges are read from the task configuration exported by
+  tools/task_reference_export.py at run time.
+
+-------------------------------------------------------------------------------
+Not included
+-------------------------------------------------------------------------------
+
+No robot models, meshes or policy weights are distributed with this project.
+Robot assets are loaded from the user's own installation of mjlab or MuJoCo
+Menagerie and remain under their respective licenses (for example, the
+Unitree G1 model is licensed by Unitree Robotics under its own terms).

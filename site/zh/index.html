@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>metal-mujoco — 跑在 Apple GPU 上的 MuJoCo 物理</title>
+  <meta name="description" content="按 mujoco_warp 语义实现的批量足式机器人物理，以融合 Metal 内核运行在 Apple 芯片上，并逐级对照 MuJoCo、mujoco_warp 和 mjlab 核验。">
+  <meta property="og:title" content="metal-mujoco — 跑在 Apple GPU 上的 MuJoCo 物理">
+  <meta property="og:description" content="把 mujoco_warp 做成融合 Metal 内核。M6 Mac mini 上每秒约 15.7 万个 G1 世界·子步，每一级都有核验。">
+  <meta property="og:type" content="website">
+  <meta name="theme-color" content="#000000">
+  <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="en" href="../">
+  <link rel="stylesheet" href="../assets/site.css">
+</head>
+<body>
+
+<nav class="nav">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="../assets/favicon.svg" alt="" width="22" height="22">metal-mujoco</a>
+    <div class="nav-links">
+      <a href="#why">缘起</a>
+      <a href="#architecture">架构</a>
+      <a href="#performance">性能</a>
+      <a href="#verification">核验</a>
+      <a href="#status">现状</a>
+      <a href="#start">上手</a>
+    </div>
+    <div class="nav-actions">
+      <a class="lang" href="../" hreflang="en" lang="en">English</a>
+      <a class="btn btn-primary btn-sm" href="https://github.com/Ethan-shark/metal-mujoco">GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <canvas id="worlds" aria-hidden="true"></canvas>
+  <div class="wrap">
+    <span class="pill">研究预览版 · v0.1</span>
+    <h1>MuJoCo，<br><span class="grad">跑在 Apple GPU 上。</span></h1>
+    <p class="lead">按 mujoco_warp 语义实现的批量足式机器人物理，以融合 Metal 内核运行在 Apple 芯片上——
+      并且每一级都对照 MuJoCo、mujoco_warp 和 mjlab 核验过。</p>
+    <div class="cta">
+      <a class="btn btn-primary" href="#start">开始使用</a>
+      <a class="btn btn-ghost" href="https://github.com/Ethan-shark/metal-mujoco">在 GitHub 上查看</a>
+    </div>
+    <p class="caption">背景：4,096 个并行世界，每个点代表一个（示意动画）。</p>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="stats reveal">
+    <div class="stat"><div class="num grad">15.7万</div><div class="lbl">世界·子步 / 秒</div><div class="sub">真实 G1 · 4,096 个世界 · M6 Mac mini</div></div>
+    <div class="stat"><div class="num">48×</div><div class="lbl">快于逐算子 MLX</div><div class="sub">融合内核 · 同一场景 · 与自身早期版本比</div></div>
+    <div class="stat"><div class="num">14</div><div class="lbl">道验证门</div><div class="sub">多数带故意改错的反例</div></div>
+    <div class="stat"><div class="num">1e-14</div><div class="lbl">与 MuJoCo C 的轨迹误差</div><div class="sub">FP64 参考实现 · G1 · 200 步</div></div>
+  </div>
+</div>
+
+<section id="why">
+  <div class="wrap">
+    <p class="eyebrow reveal">缘起</p>
+    <h2 class="reveal">Mac 有 GPU，<br>仿真却一直没用上。</h2>
+    <p class="intro reveal">mjlab 训练足式机器人用的是 mujoco_warp，而它跑在 NVIDIA Warp 上。Warp 没有 Metal 后端，
+      所以在 Mac 上，物理只能退回 CPU。</p>
+    <div class="versus">
+      <div class="card reveal">
+        <span class="tag no">以前</span>
+        <h3>在 Mac 上用 mjlab</h3>
+        <ul>
+          <li><b>物理只能跑在 CPU 上。</b>Warp 在 Apple 芯片上只有 CPU 后端。</li>
+          <li><b>唯一找到的 Metal 移植</b>（第三方分叉 0.0.7）在所试的 6 个 MuJoCo Menagerie 机器人上都建不起引擎。</li>
+          <li><b>该移植不支持 <code>implicitfast</code></b>——而 mjlab 所有任务都用这个积分器。</li>
+        </ul>
+      </div>
+      <div class="card reveal">
+        <span class="tag yes">metal-mujoco</span>
+        <h3>把 mujoco_warp 移植到 Metal</h3>
+        <ul>
+          <li><b>mjlab 的真实 Unitree G1</b> 在 GPU 上完整跑通。</li>
+          <li><b><code>implicitfast</code>、Newton 求解器、接触、执行器</b>——逐行对照 mujoco_warp 3.8.1 移植。</li>
+          <li><b>每个世界独立的域随机化</b>：摩擦、质心偏移和 <code>invweight0</code>，做法与 mjlab 一致。</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="architecture" class="alt">
+  <div class="wrap">
+    <p class="eyebrow reveal">架构</p>
+    <h2 class="reveal">一个物理步，<br>四个融合内核。</h2>
+    <p class="intro reveal">物理计算的数组不大，逐个算子调用 GPU 时，时间几乎全耗在启动开销上。所以每个阶段只用一个
+      Metal 内核完成，静态模型表打包后绕过 Metal 每个内核最多 31 个 buffer 的限制。</p>
+
+    <div class="pipeline reveal">
+      <div class="stage"><span class="idx">01</span><h3>光滑动力学</h3><p>运动学、质量矩阵、偏置力、执行器、稠密 Cholesky。</p><div class="ms">4.7 ms</div></div>
+      <div class="stage"><span class="idx">02</span><h3>碰撞 + 约束行</h3><p>原始几何体接触、压缩到固定槽位、约束雅可比。</p><div class="ms">2.8 ms</div></div>
+      <div class="stage"><span class="idx">03</span><h3>Newton 求解器</h3><p>每个世界一个 32 线程的 SIMD 组，只处理有效约束行。</p><div class="ms">20.2 ms</div></div>
+      <div class="stage"><span class="idx">04</span><h3>积分</h3><p><code>implicitfast</code> 或 Euler，四元数更新。</p><div class="ms">3.2 ms</div></div>
+    </div>
+
+    <div class="layers">
+      <div class="layer reveal"><span class="name">FP64 参考实现</span><span class="desc">mujoco_warp 的 NumPy 移植，是其他各层对照的标准答案。</span><span class="file">mjm_*.py</span></div>
+      <div class="layer reveal"><span class="name">批量引擎</span><span class="desc">固定容量加掩码，没有动态形状。后端可选 NumPy 或 MLX。</span><span class="file">mjb_*.py</span></div>
+      <div class="layer reveal"><span class="name">Metal 内核</span><span class="desc">上面四个融合阶段。同一份源码也能编译成 C++（kshim）。</span><span class="file">mjb_kernels.py</span></div>
+      <div class="layer reveal"><span class="name">G1 任务层<span class="badge">实验性质</span></span><span class="desc">传感器、14 项奖励、终止、观测、命令、reset、push。</span><span class="file">mjb_task*.py · mjb_env.py</span></div>
+    </div>
+    <p class="note">各阶段耗时：真实 G1，4,096 个世界，Apple M6 Mac mini，分别单独计时。</p>
+  </div>
+</section>
+
+<section id="performance">
+  <div class="wrap">
+    <p class="eyebrow reveal">性能</p>
+    <h2 class="reveal">从 1.7 秒<br>到 36 毫秒。</h2>
+    <p class="intro reveal">所有世界推进一个 5 ms 物理子步的耗时，在 Apple M6 Mac mini 上用 MLX 0.32.5、FP32 测得。</p>
+    <div class="perf">
+      <div class="card reveal">
+        <h3>内核优化历程 · 4,096 个世界</h3>
+        <div class="bars">
+          <div class="bar"><span class="lbl"><b>r1</b>逐算子 MLX</span><div class="track"><div class="fill grey" data-w="100"></div></div><span class="val">1734 ms</span></div>
+          <div class="bar"><span class="lbl"><b>r2</b>融合求解器</span><div class="track"><div class="fill grey" data-w="36.6"></div></div><span class="val">635 ms</span></div>
+          <div class="bar"><span class="lbl"><b>r3</b>只算有效行</span><div class="track"><div class="fill grey" data-w="13.9"></div></div><span class="val">241 ms</span></div>
+          <div class="bar"><span class="lbl"><b>r5</b>融合碰撞</span><div class="track"><div class="fill" data-w="4.6"></div></div><span class="val">79.6 ms</span></div>
+          <div class="bar"><span class="lbl"><b>r7</b>融合光滑动力学</span><div class="track"><div class="fill" data-w="2.1"></div></div><span class="val">36.2 ms</span></div>
+        </div>
+        <p class="note">G1 测试场景，每个子步的毫秒数，越低越好。</p>
+      </div>
+      <div class="card reveal">
+        <h3>mjlab 真实 G1 · 吞吐</h3>
+        <div class="bars">
+          <div class="bar"><span class="lbl"><b>64 个世界</b>每步 5.2 ms</span><div class="track"><div class="fill" data-w="7.8"></div></div><span class="val">1.2万/秒</span></div>
+          <div class="bar"><span class="lbl"><b>1,024 个世界</b>每步 10.1 ms</span><div class="track"><div class="fill" data-w="64.1"></div></div><span class="val">10.1万/秒</span></div>
+          <div class="bar"><span class="lbl"><b>4,096 个世界</b>每步 30.0 ms</span><div class="track"><div class="fill" data-w="86.8"></div></div><span class="val">13.7万/秒</span></div>
+          <div class="bar"><span class="lbl"><b>4,096，GPU 预热后</b>每步 26.0 ms</span><div class="track"><div class="fill" data-w="100"></div></div><span class="val">15.7万/秒</span></div>
+        </div>
+        <p class="note">每秒世界·子步数，越高越好。</p>
+      </div>
+    </div>
+    <p class="note reveal">尚未测量：同一模型在 Mac CPU 上用 mjlab + Warp 的速度，以及与 CUDA 的对比。因此不宣称相对它们的加速倍数。</p>
+  </div>
+</section>
+
+<section id="verification" class="alt">
+  <div class="wrap">
+    <p class="eyebrow reveal">核验</p>
+    <h2 class="reveal">每个数字，<br>都有裁判。</h2>
+    <p class="intro reveal">每一层在被上层使用之前，都先对照一个独立的参考答案核验。多数门还会跑一个故意改错的版本，
+      它必须报失败——查不出错误的门，本身就算失败。</p>
+    <div class="chain">
+      <div class="card reveal"><span class="k">参考实现</span><h3>FP64 移植</h3><p>G1 200 步轨迹的关节位置。</p><div class="vs">对照 MuJoCo C</div><div class="num">1.1e-14</div></div>
+      <div class="card reveal"><span class="k">求解器</span><h3>逐次 Newton 迭代</h3><p>每一次迭代的约束行数和迭代次数都相同；k ≥ 2 时的加速度误差。</p><div class="vs">对照 mujoco_warp</div><div class="num">4.3e-5</div></div>
+      <div class="card reveal"><span class="k">内核</span><h3>M6 上的 Metal</h3><p>接触内核的最大误差，逐位相同。</p><div class="vs">对照 kshim + FMA</div><div class="num">逐位一致</div></div>
+      <div class="card reveal"><span class="k">任务</span><h3>Metal 上的 G1 奖励</h3><p>总奖励误差；1,904 行中 0 行超出容差。</p><div class="vs">对照 mjlab 录制</div><div class="num">3.3e-7</div></div>
+    </div>
+
+    <div class="grid g2" style="margin-top:20px">
+      <div class="card reveal"><span class="k">kshim</span><h3>不用 Mac 也能开发内核。</h3><p>kshim 把 Metal 内核源码当 C++ 编译，在 CPU 上运行：每个 GPU 线程对应一次循环，每个 SIMD 组用 32 个真实线程加同步屏障来模拟。开启 FMA 后，结果与 M6 逐位相同，内核的逻辑错误在 Windows 或 Linux 上几秒就能查出来。</p></div>
+      <div class="card reveal"><span class="k">不分发资产</span><h3>机器人模型自带。</h3><p>机器人模型从你自己安装的 mjlab 导出，导出的碰撞模型在 Windows 和 macOS 上内容一致。任务层的门由 mjlab 自己的录制数据驱动，连它当时抽到的随机数也一并回放。</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="status">
+  <div class="wrap">
+    <p class="eyebrow reveal">现状</p>
+    <h2 class="reveal">它还不是什么。</h2>
+    <p class="intro reveal">这是研究代码。下面如实写明它目前止步在哪里。</p>
+    <div class="grid g3">
+      <div class="card bad reveal"><span class="k">没有训练器</span><h3>只有物理，没有训练循环</h3><p>MLX 上还没有 PPO 学习器，也没有用本引擎训练出的 G1 策略。</p></div>
+      <div class="card bad reveal"><span class="k">不宣称加速倍数</span><h3>只给绝对数值</h3><p>还没和 Mac CPU 上的 mjlab 比，也没和 CUDA 比。</p></div>
+      <div class="card bad reveal"><span class="k">物理覆盖面窄</span><h3>平地 + 原始几何体</h3><p>只有平面、球、胶囊碰撞和金字塔摩擦锥。没有网格、盒、高度场和椭圆锥。</p></div>
+      <div class="card bad reveal"><span class="k">只有一个任务</span><h3>mjlab G1 平地速度任务</h3><p>环境 step 在 NumPy 上已对照 mjlab 通过，在 Metal 上还没跑过。</p></div>
+      <div class="card bad reveal"><span class="k">FP32</span><h3>GPU 精度</h3><p>距离恰好为 0 的接触，开合可能与 mjlab 自己的 FP32 运行不同。</p></div>
+      <div class="card bad reveal"><span class="k">版本固定</span><h3>只测过这些版本</h3><p>MuJoCo 3.10、mujoco_warp 3.8.1、mjlab 1.3.0、MLX 0.32。API 不稳定，没有 CI。</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="start" class="alt">
+  <div class="wrap">
+    <p class="eyebrow reveal">上手</p>
+    <h2 class="reveal">三步，跑上 GPU。</h2>
+    <p class="intro reveal">需要 Python 3.10–3.13。第 1、2 步任何系统都能做；Metal 后端需要 Apple 芯片的 Mac。</p>
+    <div class="steps">
+      <div class="card reveal"><span class="k">01 · 安装</span><p>本包、MLX、kshim 编译器和 mujoco_warp 对照。</p></div>
+      <div class="card reveal"><span class="k">02 · 导出</span><p>从你自己安装的 mjlab 1.3.0 导出 G1 模型。</p></div>
+      <div class="card reveal"><span class="k">03 · 运行</span><p>在 Metal 上验证，并测 64 到 4,096 个世界的速度。</p></div>
+    </div>
+    <div class="code reveal">
+      <button class="copy" type="button" data-done="已复制">复制</button>
+<pre><span class="line" data-cmd="git clone https://github.com/Ethan-shark/metal-mujoco && cd metal-mujoco"><span class="p">$ </span>git clone https://github.com/Ethan-shark/metal-mujoco &amp;&amp; cd metal-mujoco</span>
+<span class="line" data-cmd="python -m venv .venv && source .venv/bin/activate"><span class="p">$ </span>python -m venv .venv &amp;&amp; source .venv/bin/activate</span>
+<span class="line" data-cmd='pip install -e ".[mlx,kshim,oracle,mjlab]"'><span class="p">$ </span>pip install -e ".[mlx,kshim,oracle,mjlab]"</span>
+<span class="c"># 从 mjlab 导出 Unitree G1（仓库不分发机器人资产）</span>
+<span class="line" data-cmd="python tools/model_export.py --mjlab-task Mjlab-Velocity-Flat-Unitree-G1 --out out/g1"><span class="p">$ </span>python tools/model_export.py --mjlab-task Mjlab-Velocity-Flat-Unitree-G1 --out out/g1</span>
+<span class="c"># 在 Metal 上验证引擎，再测速</span>
+<span class="line" data-cmd="python gates/gate_mjb_engine.py out/g1/model.xml --backend mlx"><span class="p">$ </span>python gates/gate_mjb_engine.py out/g1/model.xml --backend mlx</span>
+<span class="line" data-cmd="python gates/gate_mjb_engine.py out/g1/model.xml --backend mlx --bench 64,1024,4096"><span class="p">$ </span>python gates/gate_mjb_engine.py out/g1/model.xml --backend mlx --bench 64,1024,4096</span></pre>
+    </div>
+    <p class="note reveal">完整指南——Windows/Linux 上的 CPU 验证、任务层的门、Python API 和常见问题——见
+      <a href="https://github.com/Ethan-shark/metal-mujoco/blob/main/README_zh.md#配置指南">中文 README</a>。</p>
+  </div>
+</section>
+
+<section id="roadmap">
+  <div class="wrap">
+    <p class="eyebrow reveal">路线图</p>
+    <h2 class="reveal">接下来去哪。</h2>
+    <ol class="road">
+      <li class="done reveal"><span class="when">已完成</span><h3>Metal 上的物理，已核验</h3><p>FP64 参考实现、批量引擎、四个融合内核、每个世界独立的域随机化、G1 任务层。</p></li>
+      <li class="now reveal"><span class="when">下一步</span><h3>环境跑上 GPU</h3><p>在 Metal 上运行环境 step 门，测端到端的环境吞吐。</p></li>
+      <li class="reveal"><span class="when">之后</span><h3>一个诚实的基线</h3><p>同一台机器上与 Mac CPU 上的 mjlab 对比。</p></li>
+      <li class="reveal"><span class="when">之后</span><h3>训练</h3><p>对照 rsl_rl 的 MLX PPO 学习器、G1 训练、回到 mjlab 做 sim-to-sim。</p></li>
+      <li class="reveal"><span class="when">更远</span><h3>更多 MuJoCo 特性</h3><p>椭圆锥与 condim 6（Go1）、凸网格碰撞、地形、射线检测。</p></li>
+    </ol>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div class="row">
+      <span>metal-mujoco · Apache License 2.0</span>
+      <span><a href="https://github.com/Ethan-shark/metal-mujoco">GitHub</a> · <a href="https://github.com/Ethan-shark/metal-mujoco/blob/main/docs/results.md">结果数据</a> · <a href="https://github.com/Ethan-shark/metal-mujoco/blob/main/docs/platform_notes.md">平台笔记</a> · <a href="../" hreflang="en" lang="en">English</a></span>
+    </div>
+    <p>大部分代码移植自 <a href="https://github.com/google-deepmind/mujoco_warp">mujoco_warp</a>（Apache-2.0，The Newton Developers），并遵循 <a href="https://github.com/google-deepmind/mujoco">MuJoCo</a>（Apache-2.0，DeepMind）的实现；任务层重新实现了 <a href="https://github.com/mujocolab/mjlab">mjlab</a> 的语义。详见 NOTICE。</p>
+    <p>本项目为独立项目，与 Apple、Google DeepMind、NVIDIA、Unitree Robotics 均无关联，也未获其认可。Apple、Apple 芯片、Mac 和 Metal 是 Apple Inc. 的商标。所有测量数据均来自本项目自己的运行，测量条件见 docs/results.md。</p>
+  </div>
+</footer>
+
+<script src="../assets/site.js"></script>
+</body>
+</html>

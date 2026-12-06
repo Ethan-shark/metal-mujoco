@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "metal-mujoco"
+version = "0.1.0.dev0"
+description = "Batched MuJoCo physics (mujoco_warp semantics) on Apple GPUs with MLX/Metal, gated against MuJoCo and mujoco_warp"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "mujoco==3.10.*",
+]
+
+[project.optional-dependencies]
+# Metal backend (Apple Silicon only)
+mlx = ["mlx==0.32.*"]
+# CPU emulation of the Metal kernels (kshim)
+kshim = ["ziglang"]
+# Oracle gates against mujoco_warp on the CPU
+oracle = ["mujoco-warp==3.8.1", "warp-lang==1.12.*"]
+# Model export and task recording from mjlab (tools/); mjlab 1.3.0 imports scipy without declaring it
+mjlab = ["mjlab==1.3.0", "scipy"]
+
+[tool.setuptools.packages.find]
+where = ["src"]

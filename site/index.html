@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>metal-mujoco — MuJoCo physics on the Apple GPU</title>
+  <meta name="description" content="Batched legged-robot physics with mujoco_warp semantics, running as fused Metal kernels on Apple silicon. Verified against MuJoCo, mujoco_warp and mjlab.">
+  <meta property="og:title" content="metal-mujoco — MuJoCo physics on the Apple GPU">
+  <meta property="og:description" content="mujoco_warp semantics as fused Metal kernels. ~157,000 G1 world-substeps per second on an M6 Mac mini, every stage verified.">
+  <meta property="og:type" content="website">
+  <meta name="theme-color" content="#000000">
+  <link rel="icon" href="assets/favicon.svg" type="image/svg+xml">
+  <link rel="alternate" hreflang="zh" href="zh/">
+  <link rel="stylesheet" href="assets/site.css">
+</head>
+<body>
+
+<nav class="nav">
+  <div class="wrap">
+    <a class="brand" href="#top"><img src="assets/favicon.svg" alt="" width="22" height="22">metal-mujoco</a>
+    <div class="nav-links">
+      <a href="#why">Why</a>
+      <a href="#architecture">Architecture</a>
+      <a href="#performance">Performance</a>
+      <a href="#verification">Verification</a>
+      <a href="#status">Status</a>
+      <a href="#start">Get started</a>
+    </div>
+    <div class="nav-actions">
+      <a class="lang" href="zh/" hreflang="zh" lang="zh">中文</a>
+      <a class="btn btn-primary btn-sm" href="https://github.com/Ethan-shark/metal-mujoco">GitHub</a>
+    </div>
+  </div>
+</nav>
+
+<header class="hero" id="top">
+  <canvas id="worlds" aria-hidden="true"></canvas>
+  <div class="wrap">
+    <span class="pill">Research preview · v0.1</span>
+    <h1>MuJoCo.<br><span class="grad">On the Apple GPU.</span></h1>
+    <p class="lead">Batched legged-robot physics with mujoco_warp semantics, running as fused Metal kernels on
+      Apple silicon — and checked, stage by stage, against MuJoCo, mujoco_warp and mjlab.</p>
+    <div class="cta">
+      <a class="btn btn-primary" href="#start">Get started</a>
+      <a class="btn btn-ghost" href="https://github.com/Ethan-shark/metal-mujoco">View on GitHub</a>
+    </div>
+    <p class="caption">Background: 4,096 parallel worlds, one dot each (illustration).</p>
+  </div>
+</header>
+
+<div class="wrap">
+  <div class="stats reveal">
+    <div class="stat"><div class="num grad">157k</div><div class="lbl">world-substeps per second</div><div class="sub">real G1 · 4,096 worlds · M6 Mac mini</div></div>
+    <div class="stat"><div class="num">48×</div><div class="lbl">faster than op-by-op MLX</div><div class="sub">fused kernels · same scene · own baseline</div></div>
+    <div class="stat"><div class="num">14</div><div class="lbl">verification gates</div><div class="sub">most with negative controls</div></div>
+    <div class="stat"><div class="num">1e-14</div><div class="lbl">trajectory match with MuJoCo C</div><div class="sub">FP64 reference · G1 · 200 steps</div></div>
+  </div>
+</div>
+
+<section id="why">
+  <div class="wrap">
+    <p class="eyebrow reveal">Why</p>
+    <h2 class="reveal">Your Mac has a GPU.<br>Your simulator didn't use it.</h2>
+    <p class="intro reveal">mjlab trains legged robots on mujoco_warp, which runs on NVIDIA Warp. Warp has no Metal
+      backend — so on a Mac, the physics falls back to the CPU.</p>
+    <div class="versus">
+      <div class="card reveal">
+        <span class="tag no">Before</span>
+        <h3>mjlab on a Mac</h3>
+        <ul>
+          <li><b>Physics on the CPU.</b> Warp's only Apple silicon backend.</li>
+          <li><b>The one Metal port we found</b> (a third-party fork, 0.0.7) could not build an engine for any of six MuJoCo Menagerie robots.</li>
+          <li><b>No <code>implicitfast</code></b> in that port — the integrator every mjlab task uses.</li>
+        </ul>
+      </div>
+      <div class="card reveal">
+        <span class="tag yes">metal-mujoco</span>
+        <h3>mujoco_warp, ported to Metal</h3>
+        <ul>
+          <li><b>Real mjlab Unitree G1</b> runs end to end on the GPU.</li>
+          <li><b><code>implicitfast</code>, Newton solver, contacts, actuators</b> — following mujoco_warp 3.8.1 line by line.</li>
+          <li><b>Per-world domain randomization</b> of friction, inertial offsets and <code>invweight0</code>, as mjlab does it.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="architecture" class="alt">
+  <div class="wrap">
+    <p class="eyebrow reveal">Architecture</p>
+    <h2 class="reveal">One physics step.<br>Four fused kernels.</h2>
+    <p class="intro reveal">Op-by-op GPU code drowns in launch overhead at physics-sized arrays. Each stage of the
+      step is one Metal kernel, with static model tables packed past Metal's 31-buffer limit.</p>
+
+    <div class="pipeline reveal">
+      <div class="stage"><span class="idx">01</span><h3>Smooth dynamics</h3><p>Kinematics, mass matrix, bias forces, actuation, dense Cholesky.</p><div class="ms">4.7 ms</div></div>
+      <div class="stage"><span class="idx">02</span><h3>Collision + rows</h3><p>Primitive contacts, compaction into fixed slots, constraint Jacobians.</p><div class="ms">2.8 ms</div></div>
+      <div class="stage"><span class="idx">03</span><h3>Newton solver</h3><p>One SIMD group of 32 lanes per world; only live constraint rows.</p><div class="ms">20.2 ms</div></div>
+      <div class="stage"><span class="idx">04</span><h3>Integrate</h3><p><code>implicitfast</code> or Euler, quaternion update.</p><div class="ms">3.2 ms</div></div>
+    </div>
+
+    <div class="layers">
+      <div class="layer reveal"><span class="name">FP64 reference</span><span class="desc">NumPy port of mujoco_warp — the ground truth every other layer is checked against.</span><span class="file">mjm_*.py</span></div>
+      <div class="layer reveal"><span class="name">Batched engine</span><span class="desc">Fixed capacities and masks, no dynamic shapes. NumPy or MLX backend.</span><span class="file">mjb_*.py</span></div>
+      <div class="layer reveal"><span class="name">Metal kernels</span><span class="desc">The fused stages above. The same source also compiles to C++ (kshim).</span><span class="file">mjb_kernels.py</span></div>
+      <div class="layer reveal"><span class="name">G1 task layer<span class="badge">Experimental</span></span><span class="desc">Sensors, 14 rewards, terminations, observations, commands, resets, pushes.</span><span class="file">mjb_task*.py · mjb_env.py</span></div>
+    </div>
+    <p class="note">Stage times: real G1, 4,096 worlds, Apple M6 Mac mini, timed separately.</p>
+  </div>
+</section>
+
+<section id="performance">
+  <div class="wrap">
+    <p class="eyebrow reveal">Performance</p>
+    <h2 class="reveal">From 1.7 seconds<br>to 36 milliseconds.</h2>
+    <p class="intro reveal">One 5 ms physics substep for every world, measured on an Apple M6 Mac mini with MLX 0.32.5
+      in FP32.</p>
+    <div class="perf">
+      <div class="card reveal">
+        <h3>Kernel development · 4,096 worlds</h3>
+        <div class="bars">
+          <div class="bar"><span class="lbl"><b>r1</b>op-by-op MLX</span><div class="track"><div class="fill grey" data-w="100"></div></div><span class="val">1734 ms</span></div>
+          <div class="bar"><span class="lbl"><b>r2</b>fused solver</span><div class="track"><div class="fill grey" data-w="36.6"></div></div><span class="val">635 ms</span></div>
+          <div class="bar"><span class="lbl"><b>r3</b>live rows only</span><div class="track"><div class="fill grey" data-w="13.9"></div></div><span class="val">241 ms</span></div>
+          <div class="bar"><span class="lbl"><b>r5</b>fused collision</span><div class="track"><div class="fill" data-w="4.6"></div></div><span class="val">79.6 ms</span></div>
+          <div class="bar"><span class="lbl"><b>r7</b>fused smooth</span><div class="track"><div class="fill" data-w="2.1"></div></div><span class="val">36.2 ms</span></div>
+        </div>
+        <p class="note">G1 test scene, ms per substep. Lower is better.</p>
+      </div>
+      <div class="card reveal">
+        <h3>Real mjlab G1 · throughput</h3>
+        <div class="bars">
+          <div class="bar"><span class="lbl"><b>64 worlds</b>5.2 ms / step</span><div class="track"><div class="fill" data-w="7.8"></div></div><span class="val">12k/s</span></div>
+          <div class="bar"><span class="lbl"><b>1,024 worlds</b>10.1 ms / step</span><div class="track"><div class="fill" data-w="64.1"></div></div><span class="val">101k/s</span></div>
+          <div class="bar"><span class="lbl"><b>4,096 worlds</b>30.0 ms / step</span><div class="track"><div class="fill" data-w="86.8"></div></div><span class="val">137k/s</span></div>
+          <div class="bar"><span class="lbl"><b>4,096, warm GPU</b>26.0 ms / step</span><div class="track"><div class="fill" data-w="100"></div></div><span class="val">157k/s</span></div>
+        </div>
+        <p class="note">World-substeps per second. Higher is better.</p>
+      </div>
+    </div>
+    <p class="note reveal">Not measured yet: the same model in mjlab with Warp on the Mac CPU, or against CUDA. No
+      speed-up over those is claimed.</p>
+  </div>
+</section>
+
+<section id="verification" class="alt">
+  <div class="wrap">
+    <p class="eyebrow reveal">Verification</p>
+    <h2 class="reveal">Every number<br>has a referee.</h2>
+    <p class="intro reveal">Each layer is checked against an independent oracle before anything builds on it. Most
+      gates also run a deliberately broken variant that must fail — a gate that cannot catch errors fails too.</p>
+    <div class="chain">
+      <div class="card reveal"><span class="k">Reference</span><h3>FP64 port</h3><p>200-step G1 trajectory, joint positions.</p><div class="vs">vs MuJoCo C</div><div class="num">1.1e-14</div></div>
+      <div class="card reveal"><span class="k">Solver</span><h3>Every Newton iteration</h3><p>Equal rows and iteration counts at every k; accelerations for k ≥ 2.</p><div class="vs">vs mujoco_warp</div><div class="num">4.3e-5</div></div>
+      <div class="card reveal"><span class="k">Kernels</span><h3>Metal on the M6</h3><p>Worst contact-kernel error, identical bits.</p><div class="vs">vs kshim + FMA</div><div class="num">bit-exact</div></div>
+      <div class="card reveal"><span class="k">Task</span><h3>G1 rewards on Metal</h3><p>Reward total; 0 of 1,904 rows over tolerance.</p><div class="vs">vs mjlab recording</div><div class="num">3.3e-7</div></div>
+    </div>
+
+    <div class="grid g2" style="margin-top:20px">
+      <div class="card reveal"><span class="k">kshim</span><h3>Develop kernels without a Mac.</h3><p>kshim compiles the Metal kernel source as C++ and runs it on the CPU — one loop iteration per GPU thread, 32 real threads with a barrier per SIMD group. With FMA contraction on, results matched the M6 bit for bit, so kernel logic bugs show up in seconds on Windows or Linux.</p></div>
+      <div class="card reveal"><span class="k">No assets shipped</span><h3>Bring your own robot.</h3><p>Robot models are exported from your own mjlab installation. The exported collision model has identical content on Windows and macOS, and mjlab's own recordings — with the random draws it made — drive the task-layer gates.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="status">
+  <div class="wrap">
+    <p class="eyebrow reveal">Status</p>
+    <h2 class="reveal">What it is not. Yet.</h2>
+    <p class="intro reveal">This is research code. Here is exactly where it stops.</p>
+    <div class="grid g3">
+      <div class="card bad reveal"><span class="k">No trainer</span><h3>Physics, not a training loop</h3><p>No PPO learner on MLX yet, and no G1 policy trained with this engine.</p></div>
+      <div class="card bad reveal"><span class="k">No speed-up claim</span><h3>Absolute numbers only</h3><p>Not yet timed against mjlab on the Mac CPU, or against CUDA.</p></div>
+      <div class="card bad reveal"><span class="k">Narrow physics</span><h3>Flat ground, primitives</h3><p>Plane, sphere and capsule collisions; pyramidal cones. No meshes, boxes, height fields or elliptic cones.</p></div>
+      <div class="card bad reveal"><span class="k">One task</span><h3>mjlab G1 velocity, flat</h3><p>The environment step passes against mjlab on NumPy; its Metal run is pending.</p></div>
+      <div class="card bad reveal"><span class="k">FP32</span><h3>GPU precision</h3><p>Contacts at exactly zero distance can open or close differently from mjlab's own FP32 run.</p></div>
+      <div class="card bad reveal"><span class="k">Pinned stack</span><h3>Tested versions only</h3><p>MuJoCo 3.10, mujoco_warp 3.8.1, mjlab 1.3.0, MLX 0.32. No stable API, no CI.</p></div>
+    </div>
+  </div>
+</section>
+
+<section id="start" class="alt">
+  <div class="wrap">
+    <p class="eyebrow reveal">Get started</p>
+    <h2 class="reveal">Three steps to the GPU.</h2>
+    <p class="intro reveal">Python 3.10–3.13. Steps 1–2 run on any OS; the Metal backend needs a Mac with Apple
+      silicon.</p>
+    <div class="steps">
+      <div class="card reveal"><span class="k">01 · Install</span><p>The package, MLX, the kshim compiler and the mujoco_warp oracle.</p></div>
+      <div class="card reveal"><span class="k">02 · Export</span><p>Pull the G1 model from your own mjlab 1.3.0 installation.</p></div>
+      <div class="card reveal"><span class="k">03 · Run</span><p>Verify on Metal and benchmark 64 to 4,096 worlds.</p></div>
+    </div>
+    <div class="code reveal">
+      <button class="copy" type="button" data-done="Copied">Copy</button>
+<pre><span class="line" data-cmd="git clone https://github.com/Ethan-shark/metal-mujoco && cd metal-mujoco"><span class="p">$ </span>git clone https://github.com/Ethan-shark/metal-mujoco &amp;&amp; cd metal-mujoco</span>
+<span class="line" data-cmd="python -m venv .venv && source .venv/bin/activate"><span class="p">$ </span>python -m venv .venv &amp;&amp; source .venv/bin/activate</span>
+<span class="line" data-cmd='pip install -e ".[mlx,kshim,oracle,mjlab]"'><span class="p">$ </span>pip install -e ".[mlx,kshim,oracle,mjlab]"</span>
+<span class="c"># export the Unitree G1 from mjlab (robot assets are not distributed)</span>
+<span class="line" data-cmd="python tools/model_export.py --mjlab-task Mjlab-Velocity-Flat-Unitree-G1 --out out/g1"><span class="p">$ </span>python tools/model_export.py --mjlab-task Mjlab-Velocity-Flat-Unitree-G1 --out out/g1</span>
+<span class="c"># verify the engine on Metal, then time it</span>
+<span class="line" data-cmd="python gates/gate_mjb_engine.py out/g1/model.xml --backend mlx"><span class="p">$ </span>python gates/gate_mjb_engine.py out/g1/model.xml --backend mlx</span>
+<span class="line" data-cmd="python gates/gate_mjb_engine.py out/g1/model.xml --backend mlx --bench 64,1024,4096"><span class="p">$ </span>python gates/gate_mjb_engine.py out/g1/model.xml --backend mlx --bench 64,1024,4096</span></pre>
+    </div>
+    <p class="note reveal">The full guide — CPU verification on Windows and Linux, the task-layer gates, the Python API and
+      troubleshooting — is in the <a href="https://github.com/Ethan-shark/metal-mujoco#setup-guide">README</a>.</p>
+  </div>
+</section>
+
+<section id="roadmap">
+  <div class="wrap">
+    <p class="eyebrow reveal">Roadmap</p>
+    <h2 class="reveal">Where it goes next.</h2>
+    <ol class="road">
+      <li class="done reveal"><span class="when">Done</span><h3>Physics on Metal, verified</h3><p>FP64 reference, batched engine, four fused kernels, per-world domain randomization, G1 task layer.</p></li>
+      <li class="now reveal"><span class="when">Next</span><h3>Environment on the GPU</h3><p>Metal run of the environment-step gate and end-to-end environment throughput.</p></li>
+      <li class="reveal"><span class="when">Then</span><h3>An honest baseline</h3><p>Same-machine comparison with mjlab on the Mac CPU.</p></li>
+      <li class="reveal"><span class="when">Then</span><h3>Training</h3><p>An MLX PPO learner with parity against rsl_rl, G1 training, sim-to-sim back in mjlab.</p></li>
+      <li class="reveal"><span class="when">Later</span><h3>More of MuJoCo</h3><p>Elliptic cones and condim 6 (Go1), convex mesh collisions, terrain, ray casts.</p></li>
+    </ol>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div class="row">
+      <span>metal-mujoco · Apache License 2.0</span>
+      <span><a href="https://github.com/Ethan-shark/metal-mujoco">GitHub</a> · <a href="https://github.com/Ethan-shark/metal-mujoco/blob/main/docs/results.md">Results</a> · <a href="https://github.com/Ethan-shark/metal-mujoco/blob/main/docs/platform_notes.md">Platform notes</a> · <a href="zh/" hreflang="zh" lang="zh">中文</a></span>
+    </div>
+    <p>Large parts are ports of <a href="https://github.com/google-deepmind/mujoco_warp">mujoco_warp</a> (Apache-2.0, The Newton Developers) and follow <a href="https://github.com/google-deepmind/mujoco">MuJoCo</a> (Apache-2.0, DeepMind); the task layer reimplements <a href="https://github.com/mujocolab/mjlab">mjlab</a> semantics. See NOTICE.</p>
+    <p>An independent project, not affiliated with or endorsed by Apple, Google DeepMind, NVIDIA or Unitree Robotics. Apple, Apple silicon, Mac and Metal are trademarks of Apple Inc. All measurements are from the project's own runs; conditions are listed in docs/results.md.</p>
+  </div>
+</footer>
+
+<script src="assets/site.js"></script>
+</body>
+</html>

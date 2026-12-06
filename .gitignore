@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+MUJOCO_LOG.TXT
+# exported models, recordings and run outputs stay outside the repository
+*.npz
+out/
