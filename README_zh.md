@@ -8,7 +8,8 @@ GPU 上跑，而不是只能用 CPU。
 [English](README.md)
 
 > **状态：研究代码，预发布。** 物理引擎已在 mjlab 的真实 Unitree G1 模型上验证，包括在 Metal 上运行以及对照
-> MuJoCo / mujoco_warp。G1 任务层为实验性质。本版本**不含 RL 训练器**：提供的是 GPU 物理和任务层，没有训练循环。
+> MuJoCo / mujoco_warp。G1 任务层和环境在 Metal 上通过了回放门，但仍属实验性质。本版本**不含 RL 训练器**：提供的是
+> GPU 物理和环境，没有训练循环。
 
 ## 优点与不足
 
@@ -22,6 +23,7 @@ GPU 上跑，而不是只能用 CPU。
   结果见 [docs/results.md](docs/results.md)。
 - **GPU 上速度可用。** 真实 G1（nv = 35）在 M6 Mac mini 上：4096 个世界推进一个 5 ms 物理子步需 26–30 ms
   （约 13.7–15.7 万 世界·子步/秒）。把各阶段融合成 Metal 内核后，4096 世界单个子步从逐算子 MLX 的 1734 ms 降到约 30 ms。
+  完整的 G1 环境（每个控制步 4 个子步 + 任务层）在 4096 个世界时约 1.21 万 env steps/秒。
 - **每个世界独立的域随机化**：摩擦、刚体质心偏移，以及由此推出的 `invweight0`，与 mjlab 的随机化方式一致。
 - **不用 Mac 也能开发内核。** `kshim` 把 Metal 内核源码当 C++ 编译后在 CPU 上运行；设置
   `KSHIM_CFLAGS="-ffp-contract=fast -mfma"` 时，结果与 M6 逐位相同。下文所有门都能在 Windows 和 Linux 上跑。
@@ -32,13 +34,16 @@ GPU 上跑，而不是只能用 CPU。
 ### 不足
 
 - **没有训练器，也没有训练结果。** 还没有 MLX 上的 PPO / 学习器，也没有用本引擎训练出的 G1 策略。（另有一条
-  MicroDuck 专用的训练链在 GPU 上训练成功过，但不在本仓库中。）
+  MicroDuck 专用的训练链在 M6 上训练成功过，但不在本仓库中，数据见
+  [docs/results.md](docs/results.md#6-case-study-gpu-training-of-a-small-robot-on-the-m6-not-part-of-this-repository) 第 6 节。）
 - **不宣称加速倍数。** 还没在 Mac CPU 上用 mjlab + Warp 跑同样的模型和世界数，也没和 CUDA 比过。上面的数字是绝对值。
 - **物理覆盖面窄。** 碰撞形状只有平面、球、胶囊（没有网格、盒、圆柱、高度场），即只适用于平地 + 胶囊/球碰撞体。
   只支持金字塔摩擦锥（没有椭圆锥 / `condim` 6，Go1 需要）。没有等式约束、肌腱、ball 关节、mocap、执行器动力学。
   完整列表见下文。
-- **只有一个任务。** 任务层只实现了 mjlab 1.3.0 的 `Mjlab-Velocity-Flat-Unitree-G1`。环境 step 在 NumPy FP64 上
-  已对照 mjlab 通过，**在 Metal 上还没跑过**。
+- **只有一个任务。** 任务层只实现了 mjlab 1.3.0 的 `Mjlab-Velocity-Flat-Unitree-G1`。完整的环境 step 在 NumPy FP64
+  和 Metal 上都已对照 mjlab 通过。
+- **任务层慢。** 4096 个世界时每个控制步 338 ms，其中物理只占约 130–150 ms；传感器、奖励和观测由大量零散的 MLX
+  小算子组成，还没有融合。
 - **GPU 上是 FP32。** 距离恰好为 0 的接触，可能与 mjlab 自己的 FP32 运行在开合上不同；接触密集的世界里有少数行
   超出容差（门里有计数，见结果文档）。
 - **固定容量。** 每个世界超过 `nconmax` 的接触会被丢弃，数量记在 `info["overflow"]`；SIMD 求解器要求 nv ≤ 90。
@@ -142,7 +147,7 @@ python gates/gate_mjb_engine.py out/g1/model.xml --backend mlx
 python gates/gate_mjb_dr.py out/g1/model.xml out/g1_task --backend mlx
 python gates/gate_task_sensors.py out/g1/model.xml out/g1_task --backend mlx
 python gates/gate_task_terms.py out/g1/model.xml out/g1_task --backend mlx
-python gates/gate_env_step.py out/g1/model.xml out/g1_task_env --backend mlx      # 尚未在 Mac 上跑过
+python gates/gate_env_step.py out/g1/model.xml out/g1_task_env --backend mlx
 # 测速
 python gates/gate_mjb_engine.py out/g1/model.xml --backend mlx --bench 64,1024,4096
 python gates/bench_env.py out/g1/model.xml out/g1_task_env --worlds 1024 --steps 150 --backend mlx
@@ -195,8 +200,9 @@ print(xp.to_numpy(st["qpos"])[:, 2].mean(), xp.to_numpy(info["overflow"]).max())
 录制数据都由该环境自己安装的 mjlab 1.3.0 导出（MuJoCo 3.10.0、mujoco_warp 3.8.1、warp-lang 1.12.1、torch 2.15 CPU 版），
 导出的 `model.xml` 与开发期间使用的内容一致。
 
-[docs/results.md](docs/results.md) 里的 Metal 结果是开发期间在 Apple M6 Mac mini（MLX 0.32.5）上用同一批门测得的。
-上面第 5 步的命令本次发布前没有在 Mac 上按原文重跑，`gate_env_step --backend mlx` 从未运行过。
+[docs/results.md](docs/results.md) 里的 Metal 结果是开发期间在 Apple M6 Mac mini（MLX 0.32.5）上用同一批门测得的，
+包括 `gate_env_step --backend mlx` 和 `bench_env --backend mlx`。最后一次在 Mac 上运行的开发包与本次发布的源码相同，
+差别只有注释和删掉的无用变量。从全新 clone 的仓库按原文执行第 5 步，还没有在 Mac 上重跑过。
 
 ## 支持的模型特性
 
@@ -220,8 +226,14 @@ mjlab 真实 G1 模型，所有世界推进一个 5 ms 物理子步（`gate_mjb_
 | 1024 | 10.1 ms | 约 100,000 |
 | 4096 | 30.0 ms（GPU 频率爬升后 26.0 ms） | 约 137,000（约 157,000） |
 
-4096 个世界时 Newton 求解器约占一半时间。各阶段耗时和开发历程见 [docs/results.md](docs/results.md)。GPU 上的环境
-吞吐（含任务层）尚未测量。
+4096 个世界时 Newton 求解器约占一半时间。各阶段耗时和开发历程见 [docs/results.md](docs/results.md)。
+
+完整的 G1 环境，所有世界推进一个控制步（4 个子步 + 任务层，`bench_env.py --backend mlx`）：
+
+| 世界数 | 控制步耗时 | env steps / 秒 |
+|---|---|---|
+| 1024 | 121.6 ms | 约 8,400 |
+| 4096 | 338.0 ms | 约 12,100 |
 
 ## 仓库结构
 
@@ -238,8 +250,8 @@ mjlab 真实 G1 模型，所有世界推进一个 5 ms 物理子步（`gate_mjb_
 
 ## 路线图
 
-1. 在 Metal 上运行环境 step 门；测 GPU 上的环境吞吐。
-2. 同机对比 mjlab 在 Mac CPU 上的速度。
+1. 加快 GPU 上的任务层（把传感器、奖励、观测融合或编译）。
+2. 同机对比 mjlab 在 Mac CPU 上的速度，以及 mujoco_warp 在 NVIDIA GPU 上的速度。
 3. MLX PPO 学习器（对照 rsl_rl）、G1 训练、回到 mjlab 做 sim-to-sim。
 4. 更多物理：椭圆锥 / `condim` 6（Go1）、凸网格碰撞、地形（盒、高度场）、射线检测。
 

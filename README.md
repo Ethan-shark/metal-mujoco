@@ -9,8 +9,9 @@ GPU instead of the CPU.
 [中文说明](README_zh.md)
 
 > **Status: research code, pre-release.** The physics engine is verified on the real mjlab Unitree G1 model, on
-> Metal and against MuJoCo / mujoco_warp. The G1 task layer is experimental. There is **no RL trainer** in this
-> release: you get the GPU physics and the task layer, not a training loop.
+> Metal and against MuJoCo / mujoco_warp. The G1 task layer and environment pass their replay gates on Metal but
+> are still experimental. There is **no RL trainer** in this release: you get the GPU physics and the environment,
+> not a training loop.
 
 ## Strengths and limitations
 
@@ -24,7 +25,8 @@ GPU instead of the CPU.
   injected). Most gates include a deliberately broken variant that must fail. Results: [docs/results.md](docs/results.md).
 - **Fast enough to be useful on the GPU.** Real G1 (nv = 35) on an M6 Mac mini: 4096 worlds take 26–30 ms per
   5 ms physics substep (~137,000–157,000 world-substeps/s). Fusing the stages into Metal kernels took the 4096-world
-  substep from 1734 ms (op-by-op MLX) to ~30 ms.
+  substep from 1734 ms (op-by-op MLX) to ~30 ms. The full G1 environment (4 substeps + task layer per control step)
+  runs at ~12,100 env steps/s with 4096 worlds.
 - **Per-world domain randomization** of friction, body inertial offsets and the derived `invweight0`, as mjlab
   randomizes them.
 - **Kernel development without a Mac.** `kshim` compiles the Metal kernel text as C++ and runs it on the CPU; with
@@ -37,14 +39,17 @@ GPU instead of the CPU.
 ### Limitations
 
 - **No trainer and no training result.** There is no PPO / learner on MLX yet and no G1 policy trained with this
-  engine. (A separate, robot-specific MicroDuck pipeline did train on the GPU; it is not part of this repository.)
+  engine. (A separate, robot-specific MicroDuck pipeline did train on the M6; it is not part of this repository.
+  Its numbers are in [docs/results.md](docs/results.md#6-case-study-gpu-training-of-a-small-robot-on-the-m6-not-part-of-this-repository).)
 - **No speed-up claim.** The same model and world counts have not been timed in mjlab with Warp on the Mac CPU, and
   nothing has been compared with CUDA. The numbers above are absolute.
 - **Narrow physics coverage.** Collision shapes: plane, sphere, capsule only (no mesh, box, cylinder, height field),
   so flat ground with capsule/sphere colliders. Pyramidal cones only (no elliptic / `condim` 6, which Go1 needs).
   No equality constraints, tendons, ball joints, mocap, actuator dynamics. Full list below.
-- **One task.** The task layer implements `Mjlab-Velocity-Flat-Unitree-G1` of mjlab 1.3.0 only. The environment
-  step passes against mjlab on NumPy FP64; **its Metal run has not been done yet**.
+- **One task.** The task layer implements `Mjlab-Velocity-Flat-Unitree-G1` of mjlab 1.3.0 only. The full
+  environment step passes against mjlab on NumPy FP64 and on Metal.
+- **The task layer is slow.** At 4096 worlds a control step takes 338 ms, of which the physics is only roughly
+  130–150 ms; sensors, rewards and observations run as many small MLX operations and are not fused yet.
 - **FP32 on the GPU.** Contacts at exactly zero distance can open or close differently from mjlab's own FP32 run;
   a few rows in contact-rich worlds exceed tolerance (counted in the gates, see results).
 - **Fixed capacities.** Contacts beyond `nconmax` per world are dropped and reported in `info["overflow"]`; the SIMD
@@ -150,7 +155,7 @@ python gates/gate_mjb_engine.py out/g1/model.xml --backend mlx
 python gates/gate_mjb_dr.py out/g1/model.xml out/g1_task --backend mlx
 python gates/gate_task_sensors.py out/g1/model.xml out/g1_task --backend mlx
 python gates/gate_task_terms.py out/g1/model.xml out/g1_task --backend mlx
-python gates/gate_env_step.py out/g1/model.xml out/g1_task_env --backend mlx      # not run on a Mac yet
+python gates/gate_env_step.py out/g1/model.xml out/g1_task_env --backend mlx
 # benchmarks
 python gates/gate_mjb_engine.py out/g1/model.xml --backend mlx --bench 64,1024,4096
 python gates/bench_env.py out/g1/model.xml out/g1_task_env --worlds 1024 --steps 150 --backend mlx
@@ -206,8 +211,9 @@ exactly as written: every command passed, with the model and recordings exported
 same content as the one used during development.
 
 The Metal results in [docs/results.md](docs/results.md) were measured on an Apple M6 Mac mini (MLX 0.32.5) during
-development, with the same gates. Step 5 as written above has not been re-run on a Mac for this release, and
-`gate_env_step --backend mlx` has never been run.
+development, with the same gates, including `gate_env_step --backend mlx` and `bench_env --backend mlx`. The last
+development bundle run on the Mac has the same sources as this release apart from comments and removed unused
+variables. Step 5 as written above, from a fresh clone of this repository, has not been re-run on a Mac yet.
 
 ## Supported model features
 
@@ -234,7 +240,14 @@ Real mjlab G1 model, one 5 ms physics substep for all worlds (`gate_mjb_engine.p
 | 4096 | 30.0 ms (26.0 ms after GPU clock ramp-up) | ~137,000 (~157,000) |
 
 At 4096 worlds the Newton solver takes about half of the step. Per-stage times and the development history are in
-[docs/results.md](docs/results.md). Environment throughput on the GPU (task layer included) is not measured yet.
+[docs/results.md](docs/results.md).
+
+Full G1 environment, one control step (4 substeps + task layer) for all worlds (`bench_env.py --backend mlx`):
+
+| Worlds | Control step | Env steps / s |
+|---|---|---|
+| 1024 | 121.6 ms | ~8,400 |
+| 4096 | 338.0 ms | ~12,100 |
 
 ## Repository layout
 
@@ -251,8 +264,8 @@ At 4096 worlds the Newton solver takes about half of the step. Per-stage times a
 
 ## Roadmap
 
-1. Metal run of the environment step gate; environment throughput on the GPU.
-2. Same-machine comparison with mjlab on the Mac CPU.
+1. Faster task layer on the GPU (fuse or compile sensors, rewards and observations).
+2. Same-machine comparison with mjlab on the Mac CPU, and with mujoco_warp on an NVIDIA GPU.
 3. MLX PPO learner with parity against rsl_rl, G1 training, and sim-to-sim back in mjlab.
 4. More physics: elliptic cones / `condim` 6 (Go1), convex mesh collisions, terrain (boxes, height fields), ray casts.
 

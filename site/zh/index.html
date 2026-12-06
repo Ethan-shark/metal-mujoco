@@ -104,7 +104,7 @@
       <div class="layer reveal"><span class="name">FP64 参考实现</span><span class="desc">mujoco_warp 的 NumPy 移植，是其他各层对照的标准答案。</span><span class="file">mjm_*.py</span></div>
       <div class="layer reveal"><span class="name">批量引擎</span><span class="desc">固定容量加掩码，没有动态形状。后端可选 NumPy 或 MLX。</span><span class="file">mjb_*.py</span></div>
       <div class="layer reveal"><span class="name">Metal 内核</span><span class="desc">上面四个融合阶段。同一份源码也能编译成 C++（kshim）。</span><span class="file">mjb_kernels.py</span></div>
-      <div class="layer reveal"><span class="name">G1 任务层<span class="badge">实验性质</span></span><span class="desc">传感器、14 项奖励、终止、观测、命令、reset、push。</span><span class="file">mjb_task*.py · mjb_env.py</span></div>
+      <div class="layer reveal"><span class="name">G1 任务层<span class="badge">实验性质</span></span><span class="desc">传感器、14 项奖励、终止、观测、命令、reset、push。在 Metal 上通过了对照 mjlab 的回放门。</span><span class="file">mjb_task*.py · mjb_env.py</span></div>
     </div>
     <p class="note">各阶段耗时：真实 G1，4,096 个世界，Apple M6 Mac mini，分别单独计时。</p>
   </div>
@@ -138,6 +138,8 @@
         <p class="note">每秒世界·子步数，越高越好。</p>
       </div>
     </div>
+    <p class="note reveal">完整的 G1 环境（每个控制步 4 个子步 + 任务层）：1,024 个世界约 8,400 env steps/秒，4,096 个世界约
+      12,100（每步 338 ms）。其中物理只占约 40%，下一个瓶颈是任务层。</p>
     <p class="note reveal">尚未测量：同一模型在 Mac CPU 上用 mjlab + Warp 的速度，以及与 CUDA 的对比。因此不宣称相对它们的加速倍数。</p>
   </div>
 </section>
@@ -171,7 +173,7 @@
       <div class="card bad reveal"><span class="k">没有训练器</span><h3>只有物理，没有训练循环</h3><p>MLX 上还没有 PPO 学习器，也没有用本引擎训练出的 G1 策略。</p></div>
       <div class="card bad reveal"><span class="k">不宣称加速倍数</span><h3>只给绝对数值</h3><p>还没和 Mac CPU 上的 mjlab 比，也没和 CUDA 比。</p></div>
       <div class="card bad reveal"><span class="k">物理覆盖面窄</span><h3>平地 + 原始几何体</h3><p>只有平面、球、胶囊碰撞和金字塔摩擦锥。没有网格、盒、高度场和椭圆锥。</p></div>
-      <div class="card bad reveal"><span class="k">只有一个任务</span><h3>mjlab G1 平地速度任务</h3><p>环境 step 在 NumPy 上已对照 mjlab 通过，在 Metal 上还没跑过。</p></div>
+      <div class="card bad reveal"><span class="k">一个任务，任务层慢</span><h3>mjlab G1 平地速度任务</h3><p>完整环境在 Metal 上已与 mjlab 对齐，但任务层约占每步 60% 的时间，还没有融合。</p></div>
       <div class="card bad reveal"><span class="k">FP32</span><h3>GPU 精度</h3><p>距离恰好为 0 的接触，开合可能与 mjlab 自己的 FP32 运行不同。</p></div>
       <div class="card bad reveal"><span class="k">版本固定</span><h3>只测过这些版本</h3><p>MuJoCo 3.10、mujoco_warp 3.8.1、mjlab 1.3.0、MLX 0.32。API 不稳定，没有 CI。</p></div>
     </div>
@@ -209,9 +211,9 @@
     <p class="eyebrow reveal">路线图</p>
     <h2 class="reveal">接下来去哪。</h2>
     <ol class="road">
-      <li class="done reveal"><span class="when">已完成</span><h3>Metal 上的物理，已核验</h3><p>FP64 参考实现、批量引擎、四个融合内核、每个世界独立的域随机化、G1 任务层。</p></li>
-      <li class="now reveal"><span class="when">下一步</span><h3>环境跑上 GPU</h3><p>在 Metal 上运行环境 step 门，测端到端的环境吞吐。</p></li>
-      <li class="reveal"><span class="when">之后</span><h3>一个诚实的基线</h3><p>同一台机器上与 Mac CPU 上的 mjlab 对比。</p></li>
+      <li class="done reveal"><span class="when">已完成</span><h3>物理和环境跑上 Metal，已核验</h3><p>FP64 参考实现、批量引擎、四个融合内核、每个世界独立的域随机化，以及在 GPU 上与 mjlab 逐步对齐的完整 G1 环境。</p></li>
+      <li class="now reveal"><span class="when">下一步</span><h3>更快的任务层</h3><p>把传感器、奖励、观测融合或编译，它们现在占了环境每一步的大部分时间。</p></li>
+      <li class="reveal"><span class="when">之后</span><h3>一个诚实的基线</h3><p>同一台机器上与 Mac CPU 上的 mjlab 对比，再与 NVIDIA GPU 上的 mujoco_warp 对比。</p></li>
       <li class="reveal"><span class="when">之后</span><h3>训练</h3><p>对照 rsl_rl 的 MLX PPO 学习器、G1 训练、回到 mjlab 做 sim-to-sim。</p></li>
       <li class="reveal"><span class="when">更远</span><h3>更多 MuJoCo 特性</h3><p>椭圆锥与 condim 6（Go1）、凸网格碰撞、地形、射线检测。</p></li>
     </ol>

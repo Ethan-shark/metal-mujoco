@@ -65,7 +65,7 @@ mujoco_warp results vary slightly from run to run (for example the impact-tier k
 | `gate_mjb_dr --backend mlx` | real G1 | pass |
 | `gate_task_sensors --backend mlx` | real G1, mjlab recording, 7680 substeps | IMU 1.6e-6; contact force p99 ≤ 1.1e-3; solver acceleration p99 3.2e-4; next qpos p99 2.6e-6 |
 | `gate_task_terms --backend mlx` | real G1, 16 envs × 120 steps, 20 resets, 14 pushes | actuator targets 1.2e-7; air-time buffers identical (0.0); reward total 3.3e-7 with 0 of 1904 rows over tolerance; 0 termination mismatches; kinematic observations ≤ 1.6e-6; contact-force observations log-space p99 2.1e-2 (the same as the FP64 run) |
-| `gate_env_step --backend mlx` | | **not run yet** |
+| `gate_env_step --backend mlx` | real G1, 16 envs × 250 steps, 52 resets, 31 pushes | `ENV_STEP_OK`: 0 reset and 0 episode-length mismatches; commands 4.3e-5 with 0 rows over tolerance; every sampler statistic passes; all three event-order negative controls caught; reward total 4 of 3984 rows and actor observations 16 of 4000 rows over tolerance (FP64 run on Windows: 6 and 16) |
 
 The contact-driven outliers (a few rows in the force observations and in `gate_env_step`) come from contacts at
 exactly zero distance, which FP32 and mjlab's own FP32 run can open or close differently, and from solver
@@ -98,10 +98,22 @@ With the GPU clock already ramped up (4096 worlds) a substep takes 26.0 ms, abou
 second; the solver takes 13–20 ms of it depending on the contact state. Caching constraint Jacobian rows in
 threadgroup memory made the solver slower at every size tried (lower occupancy), so only H is kept on chip.
 
+**Environment throughput** (`bench_env --backend mlx`, real G1, closed loop with random actions and automatic
+resets, 150 control steps; one control step = 4 physics substeps + the task layer):
+
+| Worlds | ms per control step | Env steps / s | Physics substeps / s |
+|---|---|---|---|
+| 1024 | 121.6 | ~8,400 | ~33,700 |
+| 4096 | 338.0 | ~12,100 | ~48,500 |
+
+Each control step runs `Engine.step` four times plus one more forward after resets and pushes. From the engine
+timings above, physics accounts for roughly 130–150 ms of the 338 ms at 4096 worlds (an estimate, not timed inside
+the environment); the rest is sensors, rewards, observations and events, which run as many small MLX operations.
+The task layer, not the physics, is the next thing to optimize.
+
 **Not measured yet**
 - The same model and world counts in mjlab with Warp on the M6 CPU, i.e. the speed-up over the CPU baseline.
-- Environment throughput (task layer included) on the GPU. On Windows NumPy, 64 worlds run at 57 ms per control
-  step; this says nothing about GPU speed.
+- The same model on mujoco_warp with an NVIDIA GPU.
 
 ## 5. Scope survey (M6, mjlab 1.3.0)
 
@@ -111,3 +123,32 @@ elliptic for Go1 (`condim` 6 feet) and Yam. Contact kinds produced under random 
 mesh–mesh, box–mesh, height field–mesh/capsule/sphere, capsule–capsule, capsule–plane, plane–sphere, box–box and
 box–sphere. Rough-terrain tasks have 1100–3480 static boxes and 4–40 height fields; the largest single-world load was
 284 contacts and 1136 constraint rows. These define the remaining physics work listed in the README roadmap.
+
+## 6. Case study: GPU training of a small robot on the M6 (not part of this repository)
+
+Before the general engine, the same approach was used for a robot-specific pipeline: the mjlab velocity task of
+the 14-joint MicroDuck (OpenMicroDuck), with a purpose-built batched Metal physics that only handles foot-ground
+contact plus a servo model, a self-collision check for the penalty term, and the PPO learner of rsl_rl 5.0.1
+ported to JAX. That physics, the learner and the robot assets are **not** in this repository; the numbers are here
+because they are the only end-to-end training run on the M6 so far and they show where the bottlenecks were.
+
+| Item | Result |
+|---|---|
+| PPO learner vs torch rsl_rl 5.0.1 (3 reference updates: cold start, warm, learning-rate increase) | CPU JAX: 3 of 3 pass. MLX: the cold-start case fails on the per-step gradient (relative error 1.8e-3 against a 1e-4 threshold); the learner therefore ran on the CPU |
+| Training run (2026-11-27 00:41?05:38) | 1024 envs ? 24 steps ? 1500 iterations = 36.9 M transitions; 4.5 h of rollout + update (about 5 h with evaluations); median ~2,250 transitions/s |
+| Earlier run without the mirror loss (2026-11-26) | 2048 envs, stopped at iteration 1418 (69.7 M transitions); median ~2,730 transitions/s; the evaluation policy stood still (0.005 m/s at a 0.03 m/s command) |
+| Physics audit during training | every iteration replays sampled worlds on CPU MuJoCo; no NaN, no guard trips |
+| Sim-to-sim: exported policy (`.pt`, ONNX) run back in the original mjlab task, 64 worlds ? 500 steps per case | survival 0.97?1.00 over 12 cases (6 commands ? 2 randomization settings); the project's own shipped walking policy: 0.02?0.08 in the same installed task |
+| Velocity tracking in mjlab | command 0.3 m/s ? 0.19?0.20 m/s; zero command ? 0.04?0.05 m/s forward drift |
+
+Lessons that carried over to this repository: per-op launch overhead dominates (hence fused kernels), MLX FP32
+matmuls are not accurate enough for the PPO update as-is, and host-side task code limits throughput (here
+~2,250?2,730 transitions/s; see the environment throughput above for the G1 task layer on the GPU).
+
+## Provenance of the Metal results
+
+The M6 runs were made during development from numbered bundles. The environment gate and environment throughput
+in sections 3 and 4 come from the last bundle (r16, 2026-11-27 22:44), whose engine, task and gate sources are
+line-for-line identical to this repository apart from comments, unused variables removed for release and two
+layout assertions added; the release itself was re-verified on Windows with the same outputs as before the
+cleanup. The outputs were recovered from a backup of the Mac taken on 2026-11-27 23:43.
